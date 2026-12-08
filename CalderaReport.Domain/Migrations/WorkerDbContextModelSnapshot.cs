@@ -65,6 +65,9 @@ namespace Worker.Migrations
                     b.Property<bool>("NeedsFullCheck")
                         .HasColumnType("boolean");
 
+                    b.Property<int?>("PlayerCount")
+                        .HasColumnType("integer");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ActivityId");

@@ -296,13 +296,15 @@ public class CrawlerService : ICrawlerService
                 if (existingReportIds.Contains(instanceId))
                     continue;
 
+                var playerCount = GetPlayerCount(activityReport.values.TryGetValue("playerCount", out var count) ? count.basic.value : null);
                 reportsBag.Add(new ActivityReport
                 {
                     Id = instanceId,
                     ActivityId = canonicalId,
                     BungieActivityId = rawHash,
                     Date = activityReport.period,
-                    NeedsFullCheck = activityReport.values["playerCount"].basic.value != 1,
+                    PlayerCount = playerCount,
+                    NeedsFullCheck = playerCount != 1,
                     Players = new List<ActivityReportPlayer>
                         {
                             new ActivityReportPlayer
@@ -616,6 +618,7 @@ public class CrawlerService : ICrawlerService
                 baseReport.NeedsFullCheck = g.Any(r => r.NeedsFullCheck);
                 baseReport.ActivityId = g.Select(r => r.ActivityId).FirstOrDefault(id => id != 0);
                 baseReport.BungieActivityId = g.Select(r => r.BungieActivityId).FirstOrDefault(id => id != 0);
+                baseReport.PlayerCount = g.Max(r => r.PlayerCount);
 
                 baseReport.Players = g
                     .SelectMany(r => r.Players)
@@ -628,12 +631,11 @@ public class CrawlerService : ICrawlerService
             .ToList();
 
         var reportIds = mergedReports.Select(r => r.Id).Distinct().ToList();
-        var existingReportIds = reportIds.Count == 0
-            ? new HashSet<long>()
+        var existingReports = reportIds.Count == 0
+            ? new Dictionary<long, ActivityReport>()
             : await context.ActivityReports
                 .Where(ar => reportIds.Contains(ar.Id))
-                .Select(ar => ar.Id)
-                .ToHashSetAsync();
+                .ToDictionaryAsync(ar => ar.Id);
 
         var existingPlayerReports = reportIds.Count == 0
             ? new Dictionary<(long ReportId, int SessionId), ActivityReportPlayer>()
@@ -656,7 +658,7 @@ public class CrawlerService : ICrawlerService
                 }
             }
 
-            if (existingReportIds.Contains(report.Id) == false)
+            if (!existingReports.TryGetValue(report.Id, out var existingReport))
             {
                 reportsToInsert.Add(report);
                 if (report.Players.Count > 0)
@@ -665,6 +667,8 @@ public class CrawlerService : ICrawlerService
                 }
                 continue;
             }
+
+            existingReport.PlayerCount ??= report.PlayerCount;
 
             foreach (var incomingPlayerReport in report.Players)
             {
@@ -720,7 +724,7 @@ public class CrawlerService : ICrawlerService
             }
 
             var sql = new StringBuilder();
-            sql.Append("INSERT INTO \"ActivityReports\" (\"Id\", \"Date\", \"ActivityId\", \"NeedsFullCheck\") VALUES ");
+            sql.Append("INSERT INTO \"ActivityReports\" (\"Id\", \"Date\", \"ActivityId\", \"NeedsFullCheck\", \"PlayerCount\") VALUES ");
 
             await using var command = new NpgsqlCommand();
             for (var index = 0; index < batch.Count; index++)
@@ -735,16 +739,18 @@ public class CrawlerService : ICrawlerService
                 var dateParam = $"@p{index}_date";
                 var activityParam = $"@p{index}_activity";
                 var needsFullCheckParam = $"@p{index}_needs";
+                var playerCountParam = $"@p{index}_count";
 
-                sql.Append($"({idParam}, {dateParam}, {activityParam}, {needsFullCheckParam})");
+                sql.Append($"({idParam}, {dateParam}, {activityParam}, {needsFullCheckParam}, {playerCountParam})");
 
                 command.Parameters.AddWithValue(idParam, report.Id);
                 command.Parameters.AddWithValue(dateParam, report.Date);
                 command.Parameters.AddWithValue(activityParam, report.ActivityId);
                 command.Parameters.AddWithValue(needsFullCheckParam, report.NeedsFullCheck);
+                command.Parameters.AddWithValue(playerCountParam, NpgsqlTypes.NpgsqlDbType.Integer, (object?)report.PlayerCount ?? DBNull.Value);
             }
 
-            sql.Append(" ON CONFLICT (\"Id\") DO NOTHING;");
+            sql.Append(" ON CONFLICT (\"Id\") DO UPDATE SET \"PlayerCount\" = COALESCE(\"ActivityReports\".\"PlayerCount\", EXCLUDED.\"PlayerCount\");");
 
             command.CommandText = sql.ToString();
             var connection = (NpgsqlConnection)context.Database.GetDbConnection();
@@ -826,6 +832,25 @@ public class CrawlerService : ICrawlerService
         }
     }
 
+    private static int? GetPlayerCount(double? value)
+    {
+        return value is > 0 and <= int.MaxValue && value == Math.Truncate(value.Value)
+            ? (int)value.Value
+            : null;
+    }
+
+    private static int? GetPlayerCount(PostGameCarnageReportData report)
+    {
+        if (report.entries == null || report.entries.Length == 0 ||
+            report.entries.Any(e => string.IsNullOrWhiteSpace(e.player?.destinyUserInfo?.membershipId)))
+        {
+            return null;
+        }
+
+        // Include private participants and count character switches/rejoins only once.
+        return report.entries.Select(e => e.player.destinyUserInfo.membershipId).Distinct().Count();
+    }
+
     private static bool IsPlayerReportChanged(ActivityReportPlayer existing, ActivityReportPlayer incoming)
     {
         return existing.Score != incoming.Score
@@ -898,6 +923,7 @@ public class CrawlerService : ICrawlerService
         }
 
         activityReport.ActivityId = activityId;
+        activityReport.PlayerCount = GetPlayerCount(pgcr) ?? activityReport.PlayerCount;
 
         var publicEntries = pgcr.entries.Where(e => e.player.destinyUserInfo.isPublic).ToList();
 

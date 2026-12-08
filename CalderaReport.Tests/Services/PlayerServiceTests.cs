@@ -64,6 +64,34 @@ public class PlayerServiceTests
         result.DisplayName.Should().Be("TestPlayer");
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task GetPlayerReportsForActivity_ExposesParticipantCount(int? playerCount)
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        using var context = new AppDbContext(options);
+        context.ActivityReportPlayers.Add(new ActivityReportPlayer
+        {
+            PlayerId = 42,
+            ActivityId = 100,
+            ActivityReportId = 200,
+            SessionId = 1,
+            Completed = true,
+            ActivityReport = new ActivityReport { Id = 200, ActivityId = 100, PlayerCount = playerCount }
+        });
+        await context.SaveChangesAsync();
+        _contextFactoryMock.Setup(f => f.CreateDbContextAsync(default)).ReturnsAsync(context);
+
+        var reports = await _service.GetPlayerReportsForActivityAsync(42, 100);
+
+        reports.Should().ContainSingle().Which.PlayerCount.Should().Be(playerCount);
+    }
+
     [Fact]
     public async Task SearchForPlayer_WithBungieName_CallsSearchByBungieName()
     {

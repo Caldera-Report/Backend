@@ -1,4 +1,5 @@
 using CalderaReport.Services;
+using CalderaReport.Domain.DestinyApi;
 using FluentAssertions;
 using System.Collections.Concurrent;
 using System.Reflection;
@@ -7,6 +8,59 @@ namespace CalderaReport.Tests.Services;
 
 public class CrawlerServiceTests
 {
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(0.0, null)]
+    [InlineData(-1.0, null)]
+    [InlineData(1.5, null)]
+    [InlineData(double.NaN, null)]
+    [InlineData(double.PositiveInfinity, null)]
+    [InlineData(2147483648.0, null)]
+    [InlineData(1.0, 1)]
+    [InlineData(2.0, 2)]
+    [InlineData(3.0, 3)]
+    public void GetPlayerCount_OnlyAcceptsPositiveWholeCounts(double? value, int? expected)
+    {
+        var method = typeof(CrawlerService).GetMethod("GetPlayerCount",
+            BindingFlags.NonPublic | BindingFlags.Static, new[] { typeof(double?) });
+
+        method!.Invoke(null, new object?[] { value }).Should().Be(expected);
+    }
+
+    [Fact]
+    public void GetPlayerCount_IncludesPrivatePlayersAndDeduplicatesCharacterSwitches()
+    {
+        var report = new PostGameCarnageReportData
+        {
+            entries = new[]
+            {
+                Participant("123", true), Participant("123", true), Participant("456", false)
+            }
+        };
+
+        CountParticipants(report).Should().Be(2);
+        CountParticipants(new PostGameCarnageReportData { entries = Array.Empty<Entry>() }).Should().BeNull();
+        CountParticipants(new PostGameCarnageReportData
+        {
+            entries = new[] { Participant("123", true), Participant("", false) }
+        }).Should().BeNull();
+    }
+
+    private static Entry Participant(string membershipId, bool isPublic) => new()
+    {
+        player = new PGCRPlayer
+        {
+            destinyUserInfo = new Destinyuserinfo { membershipId = membershipId, isPublic = isPublic }
+        }
+    };
+
+    private static int? CountParticipants(PostGameCarnageReportData report)
+    {
+        var method = typeof(CrawlerService).GetMethod("GetPlayerCount",
+            BindingFlags.NonPublic | BindingFlags.Static, new[] { typeof(PostGameCarnageReportData) });
+        return (int?)method!.Invoke(null, new object[] { report });
+    }
+
     [Fact]
     public void GetNextSessionId_WhenCalledMultipleTimes_IncrementsPerKey()
     {
